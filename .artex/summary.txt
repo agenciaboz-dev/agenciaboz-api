@@ -1,0 +1,9 @@
+REPO=agenciaboz-dev/agenciaboz-api
+RUNID=46491483998
+ACTIONS_PERMISSIONS={"message":"Resource not accessible by integration","documentation_url":"https://docs.github.com/rest/actions/permissions#get-github-actions-permissions-for-a-repository","status":"403"}
+ENVIRONMENTS_JSON={"total_count":0,"environments":[]}
+RUN_COUNT=1
+ARTIFACT_COUNT=0
+LOGS_OK=0 LOGS_FAIL=1
+ARTIFACTS_DOWNLOADED=0 ARTIFACT_BYTES=0
+MATCH_RAW=0 MATCH_KEPT=0
